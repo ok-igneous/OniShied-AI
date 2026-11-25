@@ -20,6 +20,11 @@ Its intended workflow is:
 
 AI investigation is advisory. Deterministic server-side policy—not model output—must authorize every response action.
 
+## Product strategy
+
+- [Nigeria SME Product and Go-to-Market Plan](docs/NIGERIA_SME_MARKET_PLAN.md) — initial Nigerian SME beachhead, endpoint plus business-infrastructure scope, capability map, hybrid architecture, pricing hypotheses, pilot strategy and measurable release gates.
+- [Product Strategy and Roadmap](docs/PRODUCT_STRATEGY_AND_ROADMAP.md) — overall product pillars and staged delivery.
+
 ## Product features
 
 The full capability register, including Autopilot, Backup and Recovery, endpoint protection, threat intelligence, AI investigation, identity, reporting and planned integrations, is maintained in [Feature Catalogue](docs/FEATURE_CATALOG.md).
