@@ -10,10 +10,6 @@ PSQL=(
   -v ON_ERROR_STOP=1
 )
 
-tenant_id="finding-concurrency-tenant"
-finding_id="$(printf 'f%.0s' {1..64})"
-connector_id="concurrency-connector"
-
 "${PSQL[@]}" <<'SQL'
 INSERT INTO onishield.security_events
   (tenant_id, connector_id, event_id, schema_version, event_type,
