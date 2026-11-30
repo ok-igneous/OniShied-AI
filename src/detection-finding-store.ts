@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { DetectionFinding, EvidenceEventRef } from "./detection-engine.js";
 import { evaluateDetections } from "./detection-engine.js";
