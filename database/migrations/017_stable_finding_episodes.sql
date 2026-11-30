@@ -1,0 +1,128 @@
+-- Separate stable incident identity from the evidence set that grows over time.
+-- Existing snapshot findings are retained as identity version 1 and anchored to
+-- their first structured evidence reference. New episodes use identity version 2.
+BEGIN;
+
+ALTER TABLE onishield.detection_findings
+  ADD COLUMN episode_anchor_connector_id TEXT,
+  ADD COLUMN episode_anchor_event_id TEXT,
+  ADD COLUMN episode_identity_version SMALLINT NOT NULL DEFAULT 1;
+
+UPDATE onishield.detection_findings AS f
+   SET episode_anchor_connector_id = f.evidence_event_refs->0->>'connector_id',
+       episode_anchor_event_id = f.evidence_event_refs->0->>'event_id';
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM onishield.detection_findings AS f
+     WHERE jsonb_array_length(f.evidence_event_refs) = 0
+        OR f.episode_anchor_connector_id IS NULL
+        OR f.episode_anchor_event_id IS NULL
+        OR NOT EXISTS (
+          SELECT 1
+            FROM onishield.security_events AS e
+           WHERE e.tenant_id = f.tenant_id
+             AND e.connector_id = f.episode_anchor_connector_id
+             AND e.event_id = f.episode_anchor_event_id
+        )
+  ) THEN
+    RAISE EXCEPTION
+      'Cannot backfill stable finding anchors: one or more findings have no valid structured evidence event';
+  END IF;
+END;
+$$;
+
+ALTER TABLE onishield.detection_findings
+  ALTER COLUMN episode_anchor_connector_id SET NOT NULL,
+  ALTER COLUMN episode_anchor_event_id SET NOT NULL,
+  ADD CONSTRAINT detection_findings_episode_identity_version
+    CHECK (episode_identity_version IN (1, 2)),
+  ADD CONSTRAINT detection_findings_episode_anchor_event_fk
+    FOREIGN KEY (
+      tenant_id,
+      episode_anchor_connector_id,
+      episode_anchor_event_id
+    )
+    REFERENCES onishield.security_events (tenant_id, connector_id, event_id);
+
+-- Version 1 rows are historical snapshots and may share their first evidence
+-- anchor. Version 2 rows must have exactly one stable identity per episode.
+CREATE UNIQUE INDEX detection_findings_stable_episode_unique
+  ON onishield.detection_findings (
+    tenant_id,
+    rule_id,
+    rule_version,
+    grouping_key_hash,
+    episode_anchor_connector_id,
+    episode_anchor_event_id
+  )
+  WHERE episode_identity_version = 2;
+
+CREATE INDEX detection_findings_episode_group_idx
+  ON onishield.detection_findings (
+    tenant_id,
+    rule_id,
+    rule_version,
+    grouping_key_hash,
+    last_seen_at DESC
+  );
+
+-- Canonical, append-only evidence identity. The legacy JSON arrays remain for
+-- API compatibility, but this table is the normalized source of truth.
+CREATE TABLE onishield.detection_finding_evidence (
+  tenant_id TEXT NOT NULL,
+  finding_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT detection_finding_evidence_pk
+    PRIMARY KEY (tenant_id, finding_id, connector_id, event_id),
+  CONSTRAINT detection_finding_evidence_finding_fk
+    FOREIGN KEY (tenant_id, finding_id)
+    REFERENCES onishield.detection_findings (tenant_id, finding_id),
+  CONSTRAINT detection_finding_evidence_event_fk
+    FOREIGN KEY (tenant_id, connector_id, event_id)
+    REFERENCES onishield.security_events (tenant_id, connector_id, event_id)
+);
+
+INSERT INTO onishield.detection_finding_evidence
+  (tenant_id, finding_id, connector_id, event_id)
+SELECT f.tenant_id,
+       f.finding_id,
+       evidence.value->>'connector_id',
+       evidence.value->>'event_id'
+  FROM onishield.detection_findings AS f
+ CROSS JOIN LATERAL jsonb_array_elements(f.evidence_event_refs) AS evidence(value)
+ON CONFLICT (tenant_id, finding_id, connector_id, event_id) DO NOTHING;
+
+CREATE INDEX detection_finding_evidence_event_idx
+  ON onishield.detection_finding_evidence
+    (tenant_id, connector_id, event_id);
+
+ALTER TABLE onishield.detection_finding_evidence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE onishield.detection_finding_evidence FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY detection_finding_evidence_tenant_isolation
+  ON onishield.detection_finding_evidence
+  USING (tenant_id = current_setting('app.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+GRANT SELECT, INSERT ON onishield.detection_finding_evidence TO onishield_app;
+
+-- The application may merge evidence and update descriptive metadata only.
+-- It cannot mutate finding status, tenant ownership, rule identity, or anchors.
+GRANT UPDATE (
+  first_seen_at,
+  last_seen_at,
+  title,
+  explanation,
+  evidence_event_ids,
+  evidence_event_refs,
+  matched_conditions,
+  known_limitations,
+  updated_at
+) ON onishield.detection_findings TO onishield_app;
+
+COMMIT;
