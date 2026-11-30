@@ -29,7 +29,7 @@ Rule version is part of identity and database uniqueness. A future rule version 
 
 ### Authentication failure burst
 
-- Trigger: the first event in deterministic event-time, connector-ID, event-ID order at which at least eight failures exist in the preceding five minutes.
+- Trigger: the first event in deterministic event-time, connector-ID, event-ID order at which at least eight failures exist in the preceding five minutes. Only events at or before the candidate trigger in that total order count; equal-timestamp events ordered later cannot satisfy an earlier trigger.
 - Anchor: that threshold-triggering event.
 - Evidence window: failures from the later of the prior episode boundary or five minutes before the anchor, through five minutes after the anchor, inclusive.
 - Next episode: a new burst may begin only strictly after the prior anchor plus five minutes. An event exactly on the prior boundary remains part of the previous episode.

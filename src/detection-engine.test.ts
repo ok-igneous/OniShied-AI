@@ -221,6 +221,25 @@ test("same-time events from different connectors have stable evidence ordering",
   );
 });
 
+test("burst trigger anchor respects connector/event tie order at equal timestamps", () => {
+  const events = Array.from({ length: 8 }, (_, i) => event({
+    id: "tie-" + i,
+    at: at(0),
+    connector: i % 2 === 0 ? "connector-b" : "connector-a"
+  }));
+  const ordered = [...events].sort((a, b) =>
+    a.source.connector_id.localeCompare(b.source.connector_id) ||
+    a.event_id.localeCompare(b.event_id)
+  );
+  const finding = evaluateDetections([...events].reverse())[0]!;
+
+  assert.deepEqual(finding.episode_anchor, {
+    connector_id: ordered[7]!.source.connector_id,
+    event_id: ordered[7]!.event_id
+  });
+  assert.equal(finding.evidence_event_refs.length, 8);
+});
+
 test("opaque connector and event IDs cannot collide through delimiter concatenation", () => {
   const left = Array.from({ length: 8 }, (_, i) => event({
     id: "event-" + i,

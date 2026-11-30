@@ -173,8 +173,10 @@ export function evaluateDetections(
 
       const qualifying = group.filter((event) => {
         const eventTime = timestamp(event);
+        // Equal timestamps still have a total deterministic order. Do not
+        // count events ordered after the candidate trigger toward its threshold.
         return eventTime > priorEpisodeBoundary &&
-          eventTime <= anchorTime &&
+          compareEvents(event, anchor) <= 0 &&
           anchorTime - eventTime <= BURST_WINDOW_MS;
       });
       if (qualifying.length < 8) continue;
