@@ -59,7 +59,11 @@ jobs:
             -f database/bootstrap-roles.sql
           PGPASSWORD="$MIGRATOR_DB_PASSWORD" psql -h 127.0.0.1 \
             -U onishield_migrator -d onishield_lab \
-            -v ON_ERROR_STOP=1 -f database/apply-migrations.sql
+            -v ON_ERROR_STOP=1 \
+            -v seed_legacy_findings_before_017=1 \
+            -f database/apply-migrations.sql
+          psql -h 127.0.0.1 -U postgres -d onishield_lab \
+            -v ON_ERROR_STOP=1 -f database/tests/detection_finding_migration_017_smoke.sql
           psql -h 127.0.0.1 -U postgres -d onishield_lab \
             -v ON_ERROR_STOP=1 -f database/tests/tenant_rls_smoke.sql
           psql -h 127.0.0.1 -U postgres -d onishield_lab \
