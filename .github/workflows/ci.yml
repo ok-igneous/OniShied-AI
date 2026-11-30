@@ -69,6 +69,11 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d onishield_lab \
             -v ON_ERROR_STOP=1 -f database/tests/finding_threat_intel_smoke.sql
 
+      - name: Verify concurrent stable finding evidence merge
+        env:
+          PGPASSWORD: postgres
+        run: bash database/tests/detection_finding_concurrency_smoke.sh
+
       - name: Verify threat-intelligence reviewer controls
         env:
           PGPASSWORD: postgres
