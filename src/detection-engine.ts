@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { SecurityEventInput } from "./security-event.js";
 
+export type EvidenceEventRef = { connector_id: string; event_id: string };
+
 export type DetectionFinding = {
   finding_id: string;
   tenant_id: string;
@@ -13,8 +15,11 @@ export type DetectionFinding = {
   confidence: "high";
   first_seen_at: string;
   last_seen_at: string;
+  episode_anchor: EvidenceEventRef;
+  episode_window_start_at: string;
+  episode_window_end_at: string;
   evidence_event_ids: string[];
-  evidence_event_refs: Array<{ connector_id: string; event_id: string }>;
+  evidence_event_refs: EvidenceEventRef[];
   grouping_key_hash: string;
   matched_conditions: string[];
   known_limitations: string[];
@@ -60,6 +65,9 @@ function makeFinding(input: {
   title: string;
   explanation: string;
   events: SecurityEventInput[];
+  anchorEvent: SecurityEventInput;
+  windowStartAt: number;
+  windowEndAt: number;
   grouping: string;
   matched: string[];
   limitations: string[];
@@ -71,14 +79,19 @@ function makeFinding(input: {
     event_id: event.event_id
   }));
   const groupingKeyHash = digest(input.grouping);
-  // Hash structured JSON rather than delimiter-concatenated identifiers. Connector
-  // and event IDs are opaque strings and may themselves contain ':' or '|'.
+  const episodeAnchor = {
+    connector_id: input.anchorEvent.source.connector_id,
+    event_id: input.anchorEvent.event_id
+  };
+
+  // The evidence list evolves; the rule trigger event anchors the episode.
+  // Structured JSON keeps opaque connector/event IDs delimiter-safe.
   const findingId = digest(JSON.stringify([
     input.ruleId,
     "1.0.0",
     input.tenantId,
     groupingKeyHash,
-    evidenceRefs
+    episodeAnchor
   ]));
 
   return {
@@ -93,6 +106,9 @@ function makeFinding(input: {
     confidence: "high",
     first_seen_at: events[0]!.observed_at,
     last_seen_at: events[events.length - 1]!.observed_at,
+    episode_anchor: episodeAnchor,
+    episode_window_start_at: new Date(input.windowStartAt).toISOString(),
+    episode_window_end_at: new Date(input.windowEndAt).toISOString(),
     evidence_event_ids: evidenceIds,
     evidence_event_refs: evidenceRefs,
     grouping_key_hash: groupingKeyHash,
@@ -102,9 +118,20 @@ function makeFinding(input: {
 }
 
 /**
- * Evaluates a bounded event batch. Input order does not affect output.
- * Callers must supply all events for the evaluation horizon; this function
- * deliberately does not claim to maintain streaming state or persist findings.
+ * Evaluates a bounded event batch deterministically.
+ *
+ * A burst episode is anchored by the first event in stable event-time order
+ * that completes eight failures in the preceding five minutes. Its evidence
+ * window extends five minutes after that anchor. The next burst can start only
+ * strictly after the prior episode's post-trigger boundary; this prevents
+ * evidence from being assigned to two burst episodes.
+ *
+ * A sequence episode is anchored by each qualifying successful-login event.
+ * Its evidence is the preceding five-or-more failures within ten minutes.
+ *
+ * Late events are evaluated by event time. The persistence layer preserves an
+ * already-persisted anchor when a late event changes the recomputed threshold
+ * event but the old anchor remains in the candidate evidence set.
  */
 export function evaluateDetections(
   inputEvents: readonly SecurityEventInput[]
@@ -121,8 +148,8 @@ export function evaluateDetections(
     if (!principal || !host) continue;
 
     const principalKey = JSON.stringify([event.tenant_id, host, principal]);
-    const principalEvents = authByPrincipal.get(principalKey) ?? [];
     if (event.event_type === FAILURE || event.event_type === SUCCESS) {
+      const principalEvents = authByPrincipal.get(principalKey) ?? [];
       principalEvents.push(event);
       authByPrincipal.set(principalKey, principalEvents);
     }
@@ -138,28 +165,59 @@ export function evaluateDetections(
   }
 
   for (const [grouping, group] of failuresByBurstKey) {
-    for (let end = 0; end < group.length; end += 1) {
-      const endTime = timestamp(group[end]!);
-      const windowEvents = group.filter((event) => {
-        const delta = endTime - timestamp(event);
-        return delta >= 0 && delta <= BURST_WINDOW_MS;
+    let priorEpisodeBoundary = Number.NEGATIVE_INFINITY;
+
+    for (const anchor of group) {
+      const anchorTime = timestamp(anchor);
+      if (anchorTime <= priorEpisodeBoundary) continue;
+
+      const qualifying = group.filter((event) => {
+        const eventTime = timestamp(event);
+        // Equal timestamps still have a total deterministic order. Do not
+        // count events ordered after the candidate trigger toward its threshold.
+        return eventTime > priorEpisodeBoundary &&
+          compareEvents(event, anchor) <= 0 &&
+          anchorTime - eventTime <= BURST_WINDOW_MS;
       });
-      if (windowEvents.length < 8) continue;
+      if (qualifying.length < 8) continue;
+
+      const evidenceStart = Math.max(
+        priorEpisodeBoundary,
+        anchorTime - BURST_WINDOW_MS
+      );
+      const evidenceEnd = anchorTime + BURST_WINDOW_MS;
+      const episodeEvidence = group.filter((event) => {
+        const eventTime = timestamp(event);
+        return eventTime > priorEpisodeBoundary &&
+          eventTime >= evidenceStart &&
+          eventTime <= evidenceEnd;
+      });
+
       findings.push(makeFinding({
-        tenantId: group[end]!.tenant_id,
+        tenantId: anchor.tenant_id,
         ruleId: "AUTH_FAILURE_BURST",
         title: "Authentication failure burst",
-        explanation: `${windowEvents.length} failed authentication events occurred for one principal and source address within five minutes.`,
-        events: windowEvents,
+        explanation: "At least eight failed authentication events occurred for one principal and source address within five minutes.",
+        events: episodeEvidence,
+        anchorEvent: anchor,
+        windowStartAt: evidenceStart,
+        windowEndAt: evidenceEnd,
         grouping,
-        matched: ["at_least_8_failures", "within_5_minutes", "same_tenant_host_principal_source"],
+        matched: [
+          "at_least_8_failures",
+          "within_5_minutes",
+          "same_tenant_host_principal_source",
+          "five_minute_post_trigger_episode"
+        ],
         limitations: [
           "A legitimate user or service with stale credentials can trigger this rule.",
           "Distributed attempts across source addresses are not combined.",
-          "Shared NAT can combine activity from different actors."
+          "Shared NAT can combine activity from different actors.",
+          "A late event outside the persisted episode evidence window is not merged into that episode."
         ]
       }));
-      break;
+
+      priorEpisodeBoundary = evidenceEnd;
     }
   }
 
@@ -179,15 +237,22 @@ export function evaluateDetections(
       });
       if (precedingFailures.length < 5) continue;
 
-      const evidence = [...precedingFailures, event];
       findings.push(makeFinding({
         tenantId: event.tenant_id,
         ruleId: "AUTH_FAILURE_THEN_SUCCESS",
         title: "Repeated authentication failures followed by success",
-        explanation: `${precedingFailures.length} failed authentication events were followed by a successful login for the same principal within ten minutes.`,
-        events: evidence,
+        explanation: "At least five failed authentication events were followed by a successful login for the same principal within ten minutes.",
+        events: [...precedingFailures, event],
+        anchorEvent: event,
+        windowStartAt: successTime - SEQUENCE_WINDOW_MS,
+        windowEndAt: successTime,
         grouping,
-        matched: ["at_least_5_failures", "followed_by_success", "within_10_minutes", "same_tenant_host_principal"],
+        matched: [
+          "at_least_5_failures",
+          "followed_by_success",
+          "within_10_minutes",
+          "same_tenant_host_principal"
+        ],
         limitations: [
           "A user correcting a mistyped password can trigger this rule.",
           "The sequence does not prove account compromise.",

@@ -49,14 +49,23 @@ ON CONFLICT (
 
 INSERT INTO onishield.detection_findings
   (tenant_id, finding_id, rule_id, rule_version, status, title, explanation,
-   severity, confidence, first_seen_at, last_seen_at, evidence_event_ids,
-   evidence_event_refs, grouping_key_hash, matched_conditions, known_limitations)
+   severity, confidence, first_seen_at, last_seen_at,
+   episode_anchor_connector_id, episode_anchor_event_id, episode_identity_version,
+   evidence_event_ids, evidence_event_refs, grouping_key_hash,
+   matched_conditions, known_limitations)
 VALUES
   ('finding-ti-tenant-a', repeat('c', 64), 'AUTH_FAILURE_BURST', '1.0.0',
    'open', 'Synthetic finding', 'Synthetic test finding', 'medium', 'high',
-   NOW(), NOW(), '["connector-evidence:evt-1"]'::jsonb,
+   NOW(), NOW(), 'connector-evidence', 'evt-1', 2,
+   '["connector-evidence:evt-1"]'::jsonb,
    '[{"connector_id":"connector-evidence","event_id":"evt-1"}]'::jsonb,
    repeat('e', 64), '["test"]'::jsonb, '["synthetic"]'::jsonb);
+
+INSERT INTO onishield.detection_finding_evidence
+  (tenant_id, finding_id, connector_id, event_id)
+VALUES
+  ('finding-ti-tenant-a', repeat('c', 64), 'connector-evidence', 'evt-1')
+ON CONFLICT (tenant_id, finding_id, connector_id, event_id) DO NOTHING;
 
 INSERT INTO onishield.detection_finding_threat_matches
   (tenant_id, finding_id, connector_id, event_id, threat_match_id)
@@ -67,12 +76,16 @@ SELECT tenant_id, repeat('c', 64), connector_id, event_id, id
 DO $$
 DECLARE
   link_count INTEGER;
+  evidence_count INTEGER;
 BEGIN
   SELECT count(*) INTO link_count
     FROM onishield.detection_finding_threat_matches
    WHERE finding_id = repeat('c', 64);
-  IF link_count <> 1 THEN
-    RAISE EXCEPTION 'Finding did not retain its threat-intelligence evidence link';
+  SELECT count(*) INTO evidence_count
+    FROM onishield.detection_finding_evidence
+   WHERE finding_id = repeat('c', 64);
+  IF link_count <> 1 OR evidence_count <> 1 THEN
+    RAISE EXCEPTION 'Finding did not retain its exact event evidence and threat match';
   END IF;
 
   BEGIN
@@ -93,12 +106,15 @@ DO $$
 DECLARE
   link_count INTEGER;
   finding_count INTEGER;
+  evidence_count INTEGER;
 BEGIN
   SELECT count(*) INTO link_count
     FROM onishield.detection_finding_threat_matches;
   SELECT count(*) INTO finding_count
     FROM onishield.detection_findings;
-  IF link_count <> 0 OR finding_count <> 0 THEN
+  SELECT count(*) INTO evidence_count
+    FROM onishield.detection_finding_evidence;
+  IF link_count <> 0 OR finding_count <> 0 OR evidence_count <> 0 THEN
     RAISE EXCEPTION 'Finding threat-match RLS leaked cross-tenant evidence';
   END IF;
 END

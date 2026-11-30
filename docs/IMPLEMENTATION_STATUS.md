@@ -1,6 +1,6 @@
 # Implementation Status
 
-**Last updated:** 2026-11-16  
+**Last updated:** 2026-11-30  
 **Environment:** Repository changes are being made through GitHub; the founder currently has no working development PC.
 
 ## Implemented in the repository
@@ -12,6 +12,7 @@
 - Synthetic event fixture and localhost-only replay script.
 - Detection evaluation refuses to process a truncated time window: it fetches one row beyond the 5,000-event ceiling and fails explicitly when the ceiling is exceeded. The accepted event remains durable and is reported as pending; no incomplete finding set is published.
 - Durable detection evaluation queue foundation: migration 016 adds a tenant-RLS-protected, event-linked queue with idempotent enqueue, pending/processing/completed/dead-letter states, retry counters, delayed retry, and expiring worker leases. Event acceptance and queue insertion share one PostgreSQL transaction. A single in-process worker drains jobs; finding persistence remains idempotent so a crash after evaluation but before job completion can safely replay. A database smoke script covers queue idempotency and tenant isolation. This code and migration are not runtime-verified.
+- Stable finding episode implementation on branch implementation/stable-finding-episodes-mainline: finding IDs are anchored to the rule trigger event rather than the changing evidence set; burst and success-sequence boundaries are explicit; late evidence can reuse a persisted anchor; tenant/group advisory locks and atomic conflict updates merge structured evidence; migration 017 adds rule-trigger anchor constraints, a version-2 uniqueness index, and an append-only normalized evidence table with RLS. CI now seeds legacy burst and sequence findings before migration 017 and checks their reconstructed anchors and evidence backfill, alongside unit and PostgreSQL concurrency smoke coverage; none of this branch's tests or migration has yet been executed.
 - Source-file line-count enforcement with a hard 500-line maximum in CI.
 - Deterministic threat-indicator normalization and exact matching for explicitly mapped event fields.
 - Tenant-scoped threat-intelligence tables, match persistence, and database uniqueness for idempotent match records.
@@ -28,27 +29,26 @@
 ## Important implementation boundaries
 
 - Consolidated accepted product direction for native intelligence, multi-model AI/provider gateway, adaptive learning, Autopilot, backup/recovery, subscription AI allowance and credits, shared threat intelligence, and the intelligence dashboard is documented in [CONSOLIDATED_NEW_FEATURES_SPEC.md](CONSOLIDATED_NEW_FEATURES_SPEC.md). The specification is not an implementation claim; each capability retains the status and release gates below.
-
 - Threat-intelligence matching is an internal callable service; it is not wired into event ingestion or an autonomous response path.
-- Human operator routes exist only on the server's current `127.0.0.1` listener and require the dedicated `onishield_auth` database connection. Do not expose them remotely. The normal `onishield_app` role cannot read password hashes or session digests, or modify memberships. Persistent account/IP throttling and operator-attributed review audit are implemented but unverified. Device labels, remote browser/mobile token transport, TLS/origin controls, and throttle-retention cleanup remain unimplemented. Invitation, email verification, and password reset backend workflows are implemented but unverified; frontend token pages and live Resend delivery remain outstanding. Enrolled accounts require TOTP at login; owner/admin/reviewer roles cannot complete privileged step-up without enrolled MFA. MFA enrollment, login challenge, replay prevention, disablement, and audit are implemented in code but remain unverified.
+- Human operator routes exist only on the server's current 127.0.0.1 listener and require the dedicated onishield_auth database connection. Do not expose them remotely. The normal onishield_app role cannot read password hashes or session digests, or modify memberships. Persistent account/IP throttling and operator-attributed review audit are implemented but unverified. Device labels, remote browser/mobile token transport, TLS/origin controls, and throttle-retention cleanup remain unimplemented. Invitation, email verification, and password reset backend workflows are implemented but unverified; frontend token pages and live Resend delivery remain outstanding. Enrolled accounts require TOTP at login; owner/admin/reviewer roles cannot complete privileged step-up without enrolled MFA. MFA enrollment, login challenge, replay prevention, disablement, and audit are implemented in code but remain unverified.
+- Stable episode identity and evidence aggregation do not implement analyst lifecycle mutation routes or automatic reopening. The new evidence table has no runtime update/delete grant. Historical version-1 snapshot findings are retained and are not automatically collapsed. Evidence retention/archival is not implemented; the normalized evidence set can grow.
 - The legacy reviewer database role is retained only for denial tests and has no direct review privileges. The authenticated review API validates the operator session in PostgreSQL and records the persisted operator UUID in each new review audit row. Production still needs a reviewed identity lifecycle and privileged step-up controls.
 - TLP disclosure-policy evaluator and unit tests are implemented as an isolated policy primitive. It is not connected to authenticated read/report/export endpoints; caller identity and community/organization/named-recipient membership must come from trusted server-side authorization, not request fields.
 - Automatic threat-feed ingestion, global intelligence, cross-tenant sharing, public review APIs, AI approvals, and automated blocking are not implemented.
-- Adaptive intelligence learning is design-only (`docs/ADAPTIVE_INTELLIGENCE_LEARNING.md`). There is no candidate quarantine/review/replay/publishing pipeline. AI cannot currently submit or activate learned knowledge; do not describe the product as self-learning.
 - No AI agent or response execution is authorized by the current foundation.
 - Configurable Autopilot has a normative design contract only: tenant opt-in, default OFF, bounded modes, per-action policy, risk ceilings, human approval for disruptive actions, Tier 3 prohibition, emergency pause, fail-closed checks, and execution audit. No Autopilot policy schema, UI, or executor is implemented.
 - Backup and Disaster Recovery has a normative design contract only: encrypted layered backups, isolated/immutable copies, integrity manifests, tenant-safe restore, clean-room recovery, credential re-enrollment, and restore drills. No backup scheduler, vault integration, restore tooling, or verified recovery capability is implemented.
 
 ## Verification status
 
-**Not verified yet.** GitHub Actions has repeatedly failed before allocating a runner because the GitHub account is locked due to a billing issue. The most recent known failure had no runner and no executed steps. Therefore, no passing claim is made for migrations, PostgreSQL RLS tests, unit tests, type-checking, or build.
+**Not verified yet.** The stable-episode branch's unit tests, migration 017, PostgreSQL smoke tests, concurrency script, type-check, and build have not been executed in this environment. The latest observed main-branch commit returned no status checks and no associated workflow runs. The repository's previous known GitHub Actions failures occurred before runner allocation because of an account billing/spending restriction; that infrastructure blocker is not a code/test failure and is not evidence that the new branch passes.
 
-A successful CI run must be observed before treating the database controls or application code as validated. The owner must resolve the GitHub account billing restriction under GitHub **Settings → Billing & plans**; making the repository public does not bypass this account-level restriction.
+A successful CI run must be observed before treating the database controls or application code as validated. The owner should resolve any active account billing restriction under GitHub Settings → Billing & plans; making the repository public does not bypass an account-level restriction.
 
 ## Next release gates
 
-1. Obtain a successful CI run and resolve every migration, test, type-check, and build failure, including the new session lifecycle smoke coverage and migration 012 email-account lifecycle controls.
-2. Run the disposable Linux lab end-to-end and verify event ingestion, duplicate handling, tenant isolation, and indicator matching against PostgreSQL.
+1. Obtain a successful CI run for the stable-episode branch and resolve every migration, test, type-check, and build failure, including migration 017 and the concurrent evidence smoke test.
+2. Run the disposable Linux lab end-to-end and verify event ingestion, duplicate handling, tenant isolation, episode boundaries, late-event enrichment, and concurrent evidence merging against PostgreSQL.
 3. Deploy and verify the web-client token pages, Resend sender/domain, invitation/email verification/password-reset flows, device labeling, remote browser/mobile token transport, TLS/origin policy, secure client storage, key rotation/backup, and throttle retention before exposing operator routes beyond loopback.
 4. Provision production reviewer accounts and independently review authenticated review/audit controls.
 5. Integrate TLP enforcement into authenticated read/report/export paths with persisted recipient scope and verify append-only audit retention/backup controls.
