@@ -16,6 +16,16 @@ function evidenceRefKey(ref: EvidenceEventRef): string {
   return JSON.stringify([ref.connector_id, ref.event_id]);
 }
 
+function findingLockKey(tenantId: string, finding: DetectionFinding): string {
+  return JSON.stringify([
+    "finding",
+    tenantId,
+    finding.rule_id,
+    finding.rule_version,
+    finding.grouping_key_hash
+  ]);
+}
+
 async function acquireAdvisoryLocks(
   client: PoolClient,
   keys: readonly string[]
@@ -281,13 +291,7 @@ export async function persistDetectionFindings(
   return withTenantTransaction(tenantId, async (client) => {
     await acquireAdvisoryLocks(
       client,
-      findings.map((finding) => JSON.stringify([
-        "finding",
-        tenantId,
-        finding.rule_id,
-        finding.rule_version,
-        finding.grouping_key_hash
-      ]))
+      findings.map((finding) => findingLockKey(tenantId, finding))
     );
     return (await insertFindings(client, tenantId, findings)).insertedCount;
   });
@@ -348,6 +352,10 @@ export async function evaluateAndPersistAroundEvent(
     }
 
     const findings = evaluateDetections(events);
+    await acquireAdvisoryLocks(
+      client,
+      findings.map((finding) => findingLockKey(tenantId, finding))
+    );
     const persisted = await insertFindings(client, tenantId, findings);
     await persistFindingThreatMatches(
       client,
