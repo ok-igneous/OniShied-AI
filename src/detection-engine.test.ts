@@ -90,6 +90,10 @@ test("detects five failures followed by a success within ten minutes", () => {
   assert.equal(findings.length, 1);
   assert.equal(findings[0]?.rule_id, "AUTH_FAILURE_THEN_SUCCESS");
   assert.equal(findings[0]?.evidence_event_ids.length, 6);
+  assert.deepEqual(findings[0]?.episode_anchor, {
+    connector_id: "connector-a",
+    event_id: "success-1"
+  });
 });
 
 test("does not detect a success outside the ten-minute window", () => {

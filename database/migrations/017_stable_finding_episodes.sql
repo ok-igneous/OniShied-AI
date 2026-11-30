@@ -1,6 +1,8 @@
 -- Separate stable incident identity from the evidence set that grows over time.
 -- Existing snapshot findings are retained as identity version 1 and anchored to
--- their first structured evidence reference. New episodes use identity version 2.
+-- the rule trigger reconstructed from their ordered evidence: the eighth event
+-- for a burst, or the final successful-login event for a sequence. New episodes
+-- use identity version 2.
 BEGIN;
 
 ALTER TABLE onishield.detection_findings
@@ -9,15 +11,36 @@ ALTER TABLE onishield.detection_findings
   ADD COLUMN episode_identity_version SMALLINT NOT NULL DEFAULT 1;
 
 UPDATE onishield.detection_findings AS f
-   SET episode_anchor_connector_id = f.evidence_event_refs->0->>'connector_id',
-       episode_anchor_event_id = f.evidence_event_refs->0->>'event_id';
+   SET episode_anchor_connector_id = CASE
+         WHEN f.rule_id = 'AUTH_FAILURE_BURST'
+           THEN f.evidence_event_refs->7->>'connector_id'
+         WHEN f.rule_id = 'AUTH_FAILURE_THEN_SUCCESS'
+           THEN f.evidence_event_refs->(
+             jsonb_array_length(f.evidence_event_refs) - 1
+           )->>'connector_id'
+       END,
+       episode_anchor_event_id = CASE
+         WHEN f.rule_id = 'AUTH_FAILURE_BURST'
+           THEN f.evidence_event_refs->7->>'event_id'
+         WHEN f.rule_id = 'AUTH_FAILURE_THEN_SUCCESS'
+           THEN f.evidence_event_refs->(
+             jsonb_array_length(f.evidence_event_refs) - 1
+           )->>'event_id'
+       END;
 
 DO $$
 BEGIN
   IF EXISTS (
     SELECT 1
       FROM onishield.detection_findings AS f
-     WHERE jsonb_array_length(f.evidence_event_refs) = 0
+     WHERE (
+          f.rule_id = 'AUTH_FAILURE_BURST'
+          AND jsonb_array_length(f.evidence_event_refs) < 8
+        )
+        OR (
+          f.rule_id = 'AUTH_FAILURE_THEN_SUCCESS'
+          AND jsonb_array_length(f.evidence_event_refs) < 6
+        )
         OR f.episode_anchor_connector_id IS NULL
         OR f.episode_anchor_event_id IS NULL
         OR NOT EXISTS (
