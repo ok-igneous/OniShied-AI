@@ -16,6 +16,8 @@ export type DetectionFinding = {
   first_seen_at: string;
   last_seen_at: string;
   episode_anchor: EvidenceEventRef;
+  episode_window_start_at: string;
+  episode_window_end_at: string;
   evidence_event_ids: string[];
   evidence_event_refs: EvidenceEventRef[];
   grouping_key_hash: string;
@@ -64,6 +66,8 @@ function makeFinding(input: {
   explanation: string;
   events: SecurityEventInput[];
   anchorEvent: SecurityEventInput;
+  windowStartAt: number;
+  windowEndAt: number;
   grouping: string;
   matched: string[];
   limitations: string[];
@@ -103,6 +107,8 @@ function makeFinding(input: {
     first_seen_at: events[0]!.observed_at,
     last_seen_at: events[events.length - 1]!.observed_at,
     episode_anchor: episodeAnchor,
+    episode_window_start_at: new Date(input.windowStartAt).toISOString(),
+    episode_window_end_at: new Date(input.windowEndAt).toISOString(),
     evidence_event_ids: evidenceIds,
     evidence_event_refs: evidenceRefs,
     grouping_key_hash: groupingKeyHash,
@@ -189,9 +195,11 @@ export function evaluateDetections(
         tenantId: anchor.tenant_id,
         ruleId: "AUTH_FAILURE_BURST",
         title: "Authentication failure burst",
-        explanation: `${qualifying.length} failed authentication events occurred for one principal and source address within five minutes.`,
+        explanation: "At least eight failed authentication events occurred for one principal and source address within five minutes.",
         events: episodeEvidence,
         anchorEvent: anchor,
+        windowStartAt: evidenceStart,
+        windowEndAt: evidenceEnd,
         grouping,
         matched: [
           "at_least_8_failures",
@@ -231,9 +239,11 @@ export function evaluateDetections(
         tenantId: event.tenant_id,
         ruleId: "AUTH_FAILURE_THEN_SUCCESS",
         title: "Repeated authentication failures followed by success",
-        explanation: `${precedingFailures.length} failed authentication events were followed by a successful login for the same principal within ten minutes.`,
+        explanation: "At least five failed authentication events were followed by a successful login for the same principal within ten minutes.",
         events: [...precedingFailures, event],
         anchorEvent: event,
+        windowStartAt: successTime - SEQUENCE_WINDOW_MS,
+        windowEndAt: successTime,
         grouping,
         matched: [
           "at_least_5_failures",
