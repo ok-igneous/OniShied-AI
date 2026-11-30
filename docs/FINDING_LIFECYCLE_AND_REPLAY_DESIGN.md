@@ -55,7 +55,7 @@ These rules are deliberately explicit. Changing a boundary requires a rule-versi
 - Evidence outside the persisted episode boundary does not mutate that episode.
 - New evidence does not automatically reopen a resolved finding. The existing status is preserved; any future reopen action must be an authenticated analyst lifecycle transition.
 
-Legacy findings are migrated as identity version 1 and anchored to the best reconstructable rule trigger in their ordered structured evidence: the eighth event for a burst and the final successful-login event for a sequence. This avoids treating a shared preceding failure as the anchor for multiple success episodes. Historical snapshot rows are not automatically collapsed or deleted. A matching legacy row is reused during post-migration enrichment when its anchor is still present in the candidate evidence.
+Legacy findings are migrated as identity version 1 and anchored to the best reconstructable rule trigger in their ordered structured evidence: the eighth event for a burst and the final successful-login event for a sequence. Migration 017 temporarily removes FORCE RLS only for the owner-scoped backfill inside its transaction and restores FORCE before commit. This avoids treating a shared preceding failure as the anchor for multiple success episodes. Historical snapshot rows are not automatically collapsed or deleted. A matching legacy row is reused during post-migration enrichment when its anchor is still present in the candidate evidence.
 
 ## Evidence persistence and concurrency
 

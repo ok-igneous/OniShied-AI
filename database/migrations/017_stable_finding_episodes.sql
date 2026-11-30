@@ -5,6 +5,13 @@
 -- use identity version 2.
 BEGIN;
 
+-- This migration runs as onishield_owner. FORCE RLS normally subjects the
+-- table owner to tenant policies, which would hide existing rows during the
+-- backfill. Remove FORCE only inside this transaction; RLS stays enabled and
+-- FORCE is restored before commit.
+ALTER TABLE onishield.detection_findings NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE onishield.security_events NO FORCE ROW LEVEL SECURITY;
+
 ALTER TABLE onishield.detection_findings
   ADD COLUMN episode_anchor_connector_id TEXT,
   ADD COLUMN episode_anchor_event_id TEXT,
@@ -70,8 +77,8 @@ ALTER TABLE onishield.detection_findings
     )
     REFERENCES onishield.security_events (tenant_id, connector_id, event_id);
 
--- Version 1 rows are historical snapshots and may share their first evidence
--- anchor. Version 2 rows must have exactly one stable identity per episode.
+-- Version 1 rows are historical snapshots and may share a reconstructed
+-- trigger anchor. Version 2 rows have one stable identity per episode.
 CREATE UNIQUE INDEX detection_findings_stable_episode_unique
   ON onishield.detection_findings (
     tenant_id,
@@ -147,5 +154,11 @@ GRANT UPDATE (
   known_limitations,
   updated_at
 ) ON onishield.detection_findings TO onishield_app;
+
+-- Restore the tenant boundary before the migration transaction commits.
+ALTER TABLE onishield.security_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE onishield.security_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE onishield.detection_findings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE onishield.detection_findings FORCE ROW LEVEL SECURITY;
 
 COMMIT;
